@@ -14,8 +14,9 @@
 #   3. apt, with the lock's apt rows as its only sources (one deb822 stanza
 #      per row, 1.2.5) and that status, names the archives the root lacks for
 #      deb/debian-depends; version, SHA256 and URL come from the signed index;
-#   4. each such archive must be an upstream row of the Base lock, whatever
-#      roots it is pinned for (mica-system-base:docs/floor-and-options.md, *The
+#   4. each such archive must be an upstream row of the Base lock (the same
+#      package, architecture, version and SHA256, under whichever snapshot URL),
+#      whatever roots it is pinned for (mica-system-base:docs/floor-and-options.md, *The
 #      upstream rows*), or a source row of locks/upstream.lock under an apt URI
 #      with the same columns, the build closure of pins/ aside; a recorded row
 #      that no longer resolves is refused;
@@ -112,6 +113,10 @@ apt_resolve() { # <arch> <work>: package, arch, version, sha256, url of each arc
 # 4. Every archive the root lacks: any upstream row of the Base lock, or our source row.
 rows() { awk -F'\t' '!/^#/ && NF' "$1" | LC_ALL=C sort; }
 awk -F'\t' '$1 == "upstream" { print $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 }' "${LOCK}" | LC_ALL=C sort >"${WORK}/base-rows"
+# A Base row is the package, architecture, version and SHA256: Base keeps an unchanged
+# package's row at the snapshot it was first pinned from while its apt row moves on,
+# so the same bytes resolve under another URL.
+cut -f1-4 "${WORK}/base-rows" | LC_ALL=C sort -u >"${WORK}/base-keys"
 # The engine's build closure (pins/<stage>.<arch>, tools/dev-pins.sh) is a build input, not a
 # runtime record, even where its snapshot is the Base apt URI.
 for f in "${REPO_ROOT}"/pins/*.amd64 "${REPO_ROOT}"/pins/*.arm64; do
@@ -131,9 +136,11 @@ for arch in amd64 arm64; do
     fi
     rows "${WORK}/resolved-${arch}" >"${WORK}/resolved-${arch}.sorted"
     cat "${WORK}/resolved-${arch}.sorted" >>"${WORK}/resolved-all"
-    from_base="$(comm -12 "${WORK}/resolved-${arch}.sorted" "${WORK}/base-rows" | grep -c . || true)"
-    ours="$(comm -23 "${WORK}/resolved-${arch}.sorted" "${WORK}/base-rows" | comm -12 - "${WORK}/recorded" | grep -c . || true)"
-    unrecorded="$(comm -23 "${WORK}/resolved-${arch}.sorted" "${WORK}/base-rows" | comm -23 - "${WORK}/recorded")"
+    awk -F'\t' 'NR == FNR { base[$0] = 1; next } !(($1 "\t" $2 "\t" $3 "\t" $4) in base)' \
+        "${WORK}/base-keys" "${WORK}/resolved-${arch}.sorted" >"${WORK}/not-base-${arch}"
+    from_base="$(( $(grep -c . "${WORK}/resolved-${arch}.sorted" || true) - $(grep -c . "${WORK}/not-base-${arch}" || true) ))"
+    ours="$(comm -12 "${WORK}/not-base-${arch}" "${WORK}/recorded" | grep -c . || true)"
+    unrecorded="$(comm -23 "${WORK}/not-base-${arch}" "${WORK}/recorded")"
     if [ -n "${unrecorded}" ]; then
         printf 'base-check.sh: error: %s: not pinned by mica-system-base %s and not recorded here; record it as a source row of locks/upstream.lock or ask Base to add it under options:\n%s\n' "${arch}" "${TAG}" "${unrecorded}" >&2
         bad=1
